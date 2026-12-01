@@ -47,24 +47,35 @@ apk add "${JRE_PACKAGE}"
 # cobol-check publishes each release as a zip committed to its repository's
 # build/distributions directory, on its default branch, rather than as a
 # GitHub release. Its GitHub releases stop at a 2021 pre-release. So the newest
-# is resolved by listing that directory and taking the highest version.
-readonly REPO=openmainframeproject/cobol-check
+# is resolved by fetching that directory and taking the highest version.
+# It is fetched with git, not the GitHub API, because the API allows each IP
+# only 60 unauthenticated calls an hour and CI runners share their IPs. The
+# clone is shallow, blobless and sparse, so only that directory's files come
+# down. git is added under a virtual name so deleting it afterwards leaves any
+# git the base image already holds.
+readonly REPO_URL=https://github.com/openmainframeproject/cobol-check.git
 readonly BRANCH=Developer
-readonly LISTING_URL="https://api.github.com/repos/${REPO}/contents/build/distributions?ref=${BRANCH}"
+readonly CLONE_DIR=/tmp/cobol-check-repo
+readonly DISTRIBUTIONS_DIR="${CLONE_DIR}/build/distributions"
 
-readonly COBOL_CHECK_VERSION=$(wget -q -O - "${LISTING_URL}" \
-  | grep -o '"name": *"cobol-check-[0-9.]*\.zip"' \
-  | sed 's/.*cobol-check-\([0-9.]*\)\.zip"/\1/' \
+apk add --virtual .cobol-check-fetch git
+git clone --depth 1 --branch "${BRANCH}" --filter=blob:none --sparse "${REPO_URL}" "${CLONE_DIR}"
+git -C "${CLONE_DIR}" sparse-checkout set build/distributions
+apk del .cobol-check-fetch
+
+readonly COBOL_CHECK_VERSION=$(ls "${DISTRIBUTIONS_DIR}" \
+  | sed --quiet 's/^cobol-check-\([0-9.]*\)\.zip$/\1/p' \
   | sort --version-sort \
   | tail -n 1)
 
 if [ -z "${COBOL_CHECK_VERSION}" ]; then
-  echo "Found no cobol-check-<version>.zip listed at ${LISTING_URL}" >&2
+  echo "Found no cobol-check-<version>.zip in build/distributions of ${REPO_URL} on ${BRANCH}" >&2
+  ls -la "${DISTRIBUTIONS_DIR}" >&2
   exit 1
 fi
 
-readonly ZIP_URL="https://raw.githubusercontent.com/${REPO}/${BRANCH}/build/distributions/cobol-check-${COBOL_CHECK_VERSION}.zip"
-wget -q -O /tmp/cobol-check.zip "${ZIP_URL}"
+mv "${DISTRIBUTIONS_DIR}/cobol-check-${COBOL_CHECK_VERSION}.zip" /tmp/cobol-check.zip
+rm -rf "${CLONE_DIR}"
 
 # Only the jar is kept from the zip. Its config.properties writes generated
 # files into the kata, and its linux script has CRLF line endings and cannot
